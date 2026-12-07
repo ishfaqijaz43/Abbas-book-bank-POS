@@ -248,6 +248,45 @@ function DashboardVisuals({data,trend,period,setPeriod,trendLimited}) {
   </div>;
 }
 
+function StockShortage({refreshing}) {
+  const [rows,setRows]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(true);
+  useEffect(()=>{
+    if(refreshing)return;
+    let cancelled=false;
+    async function all(query){
+      const rows=[];
+      for(let offset=0;;offset+=500){
+        const {data,error}=await query().range(offset,offset+499);
+        if(error)throw error;
+        rows.push(...(data||[]));
+        if((data||[]).length<500)return rows;
+      }
+    }
+    setLoading(true);setError('');
+    Promise.all([
+      all(()=>supabase.from('products').select('id,name,category').eq('is_active',true).is('deleted_at',null).order('id')),
+      all(()=>supabase.from('branches').select('id,name').eq('enabled',true).order('id')),
+      all(()=>supabase.from('stock').select('branch_id,product_id,quantity').order('branch_id').order('product_id'))
+    ]).then(([products,shops,stock])=>{
+      const quantities=new Map(stock.map(x=>[`${x.branch_id}:${x.product_id}`,Number(x.quantity)]));
+      const result=[];
+      for(const product of products){
+        const category=product.category||'Books & textbooks';
+        const threshold=category==='Notebooks & registers'?50:category==='Books & textbooks'?10:null;
+        if(threshold===null)continue;
+        for(const shop of shops){
+          const quantity=quantities.get(`${shop.id}:${product.id}`)??0;
+          if(quantity<=threshold)result.push({id:`${shop.id}:${product.id}`,name:product.name,shop:shop.name,quantity,threshold});
+        }
+      }
+      result.sort((a,b)=>a.quantity-b.quantity||a.name.localeCompare(b.name)||a.shop.localeCompare(b.shop));
+      if(!cancelled)setRows(result);
+    }).catch(e=>{if(!cancelled){setRows([]);setError(e.message||String(e));}}).finally(()=>{if(!cancelled)setLoading(false);});
+    return ()=>{cancelled=true;};
+  },[refreshing]);
+  return <section className="premium-recent"><div className="premium-panel-head"><div><h2>Stock shortage</h2><p>Books: 10 or fewer · Notebooks: 50 or fewer · Per shop</p></div><span className="premium-count">{loading||refreshing||error?'—':rows.length} shortages</span></div><Notice message={error}/>{loading||refreshing?<p className="empty">Checking stock…</p>:!error&&<div className="table-wrap" style={{maxHeight:360,overflow:'auto'}}><table><thead><tr><th>Product</th><th>Shop</th><th>Stock</th><th>Threshold</th></tr></thead><tbody>{rows.map(x=><tr key={x.id}><td>{x.name}</td><td>{x.shop}</td><td>{x.quantity}</td><td>{x.threshold}</td></tr>)}</tbody></table>{!rows.length&&<p className="empty">No stock shortages.</p>}</div>}</section>;
+}
+
 function Dashboard() {
   const [data,setData]=useState(null),[recent,setRecent]=useState([]),[trend,setTrend]=useState([]),[period,setPeriod]=useState(7),[trendLimited,setTrendLimited]=useState(false),[err,setErr]=useState(''),[loading,setLoading]=useState(true);
   const refresh=useCallback(async()=>{
@@ -288,6 +327,7 @@ function Dashboard() {
     {data&&<>{(uncosted>0||unknownSold>0)&&<div className="premium-warning" role="status"><strong>Financial data needs attention</strong><span>{uncosted>0?`${uncosted} stock units have no purchase cost. `:''}{unknownSold>0?`${unknownSold} historical sold units have no cost snapshot. `:''}Unknown costs are never treated as zero profit. Historical sales cannot be repaired by entering today's cost.</span></div>}
     <div className="premium-metrics">{metrics.map(([label,value,detail,key])=><div className={'premium-metric premium-'+key} key={key}><span className="premium-metric-label">{label}</span><strong>{value}</strong><small>{detail}</small></div>)}</div>
     <DashboardVisuals data={d} trend={trend} period={period} setPeriod={setPeriod} trendLimited={trendLimited}/><div className="premium-bottom"><section className="premium-recent"><div className="premium-panel-head"><div><h2>Recent sales</h2><p>Latest completed transactions</p></div><span className="premium-count">{recent.length} shown</span></div><div className="table-wrap"><table><thead><tr><th>Receipt</th><th>Date</th><th>Amount</th></tr></thead><tbody>{recent.map(x=><tr key={x.id}><td>{displayReceipt(x.receipt_no)}</td><td>{new Date(x.created_at).toLocaleString()}</td><td>{money(x.total)}</td></tr>)}</tbody></table>{!recent.length&&<p className="empty">No sales yet</p>}</div></section><section className="premium-insight"><h2>Inventory health</h2><p>Track what your inventory is worth and where data is incomplete.</p><div><span>Costed stock units</span><strong>{d.costed_stock_units??0}</strong></div><div><span>Uncosted stock units</span><strong>{uncosted}</strong></div><div><span>Refunds</span><strong>{money(d.refunds||0)}</strong></div><div><span>Schools</span><strong>{d.schools_count??0}</strong></div><p className="premium-note">Net operating profit deducts recorded expenses from gross profit. Gross profit itself excludes overhead, rent, salaries and other operating expenses. Cost values reflect recorded purchase costs, not verified historical purchase lots.</p></section></div></>}
+    <StockShortage refreshing={loading}/>
     {loading&&!data&&<section className="panel">Loading financial overview…</section>}
   </div>;
 }
